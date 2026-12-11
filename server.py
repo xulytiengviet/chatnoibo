@@ -113,7 +113,8 @@ class Handler(BaseHTTPRequestHandler):
                 if method=="GET" and path=="/api/state":
                     messages=[dict(x) for x in c.execute("SELECT * FROM messages WHERE sender=? OR recipient=? OR recipient='*' ORDER BY id DESC LIMIT 200",(u,u)) if not blocked(c,u,x["sender"] if x["sender"]!=u else x["recipient"])]
                     transfers=[dict(x) for x in c.execute("SELECT * FROM transfers WHERE sender=? OR recipient=? ORDER BY rowid DESC LIMIT 200",(u,u))]
-                    return self.out(200,{"user":u,"admin":u==ADMIN,"lan":enabled(c,u),"peers":[p for p in USERS if p!=u and enabled(c,p) and not blocked(c,u,p)],"messages":messages[::-1],"transfers":transfers,"blocks":[x[0] for x in c.execute("SELECT peer FROM blocks WHERE owner=?",(u,))]})
+                    active=enabled(c,u)
+                    return self.out(200,{"user":u,"admin":u==ADMIN,"lan":active,"peers":[p for p in USERS if active and p!=u and enabled(c,p) and not blocked(c,u,p)],"messages":messages[::-1] if active else [],"transfers":transfers if active else [],"blocks":[x[0] for x in c.execute("SELECT peer FROM blocks WHERE owner=?",(u,))]})
                 if method=="POST" and path=="/api/prefs":
                     d=self.jsonbody(); c.execute("INSERT OR REPLACE INTO prefs VALUES(?,?)",(u,int(bool(d.get("lan"))))); c.commit(); return self.out(200,{})
                 if method=="POST" and path=="/api/block":
@@ -182,11 +183,15 @@ class Handler(BaseHTTPRequestHandler):
                             if f.stat().st_size!=t["size"]: raise ValueError("Kích thước không khớp")
                             sha=digest(f); c.execute("UPDATE transfers SET state='complete',sha=? WHERE id=?",(sha,i)); c.commit(); return self.out(200,{"sha":sha})
                         if method=="GET" and action=="download" and u==t["recipient"] and t["state"]=="complete":
-                            self.send_response(200); self.send_header("Content-Type","application/octet-stream"); self.send_header("Content-Length",str(t["size"])); self.send_header("Content-Disposition","attachment; filename*=UTF-8''"+quote(t["name"].split("/")[-1],safe="")); self.send_header("X-Content-Type-Options","nosniff"); self.end_headers()
-                            with f.open("rb") as fp:
-                                while b:=fp.read(CHUNK): self.wfile.write(b)
-                            return
-                    return self.out(409,{"error":"Trạng thái không hợp lệ"})
+                            download=(f,t["name"],t["size"])
+                        else:
+                            return self.out(409,{"error":"Trạng thái không hợp lệ"})
+                    # Never hold the global transfer lock during a network download.
+                    f,name,size=download
+                    self.send_response(200); self.send_header("Content-Type","application/octet-stream"); self.send_header("Content-Length",str(size)); self.send_header("Content-Disposition","attachment; filename*=UTF-8''"+quote(name.split("/")[-1],safe="")); self.send_header("X-Content-Type-Options","nosniff"); self.end_headers()
+                    with f.open("rb") as fp:
+                        while b:=fp.read(CHUNK): self.wfile.write(b)
+                    return
                 return self.out(404,{"error":"Không tìm thấy"})
         except (ValueError,KeyError,TypeError,OverflowError): self.out(400,{"error":"Dữ liệu không hợp lệ"})
         except (BrokenPipeError,ConnectionResetError): pass
